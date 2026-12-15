@@ -271,7 +271,8 @@ td.num,th.num{text-align:right;white-space:nowrap}
     Medicine names found in the data but missing from the list are shown at the top of the Antibiotic List tab
     (they are not counted) — click one there to add it.
     “Still admitted” means the <em>Date Out</em> cell is empty. Dates and names are shown exactly as they appear in the file.
-    Antibiotic Details lists one row per patient, with all of their antibiotics in the Medicines column;
+    Antibiotic Details lists one row per patient, with all of their antibiotics in the Medicines column
+    (with custom columns ticked, the Medecine column likewise shows every antibiotic, joined with commas);
     tick “Include discharged” to see discharged patients as well as still-admitted ones.
     <br><strong>Counting:</strong> each PT ID (<em>Code</em>) counts once, and repeated rows of the same medicine for that patient
     also count once (name is used only when Code is empty). “Today patients” counts unique PT IDs whose antibiotic
@@ -403,6 +404,9 @@ function analyze(columns, rows){
   const iDiag = findCol(columns, ["Diagnostic","Diagnosis"]);
   const iProv = findCol(columns, ["Provided Date","ProvidedDate"]);
   const iCre  = findCol(columns, ["Created Date","CreatedDate"]);
+  // Ward column (for the details export): exact header names first, then any header containing "ward".
+  let iWard = findCol(columns, ["Ward","Ward Name","WardName","Ward/Bed"]);
+  if (iWard < 0) iWard = columns.findIndex(c => norm(c).toLowerCase().includes("ward"));
   if (iMed < 0) throw new Error('Column "Medecine" not found in the header row.');
 
   const today = todayISO();
@@ -424,6 +428,7 @@ function analyze(columns, rows){
     const pid  = iCode >= 0 ? norm(row[iCode]) : "";
     const pkey = pid || pat;   // one patient per PT ID; name only as fallback
     const dout = iDout >= 0 ? norm(row[iDout]) : "";
+    const ward = iWard >= 0 ? norm(row[iWard]) : "";
     if (pkey){
       sourcePatients.add(pkey);
       if (dout === "") sourceAdmittedPatients.add(pkey);
@@ -468,12 +473,12 @@ function analyze(columns, rows){
     }
 
     if (!pkey){
-      details.push({ id: pid, name: pat, dateIn: norm(row[iDin]), dateOut: dout, diagnosis: norm(row[iDiag]),
+      details.push({ id: pid, name: pat, dateIn: norm(row[iDin]), dateOut: dout, diagnosis: norm(row[iDiag]), ward,
                      admitted: dout === "", medicine: med, medicines: [med], row });
     } else {
       let g = detailGroups.get(pkey);
       if (!g){
-        g = { id: pid, name: pat, dateIn: norm(row[iDin]), dateOut: dout, diagnosis: norm(row[iDiag]),
+        g = { id: pid, name: pat, dateIn: norm(row[iDin]), dateOut: dout, diagnosis: norm(row[iDiag]), ward,
               admitted: false, medicines: [], medicine: "", row };
         detailGroups.set(pkey, g);
       }
@@ -484,6 +489,7 @@ function analyze(columns, rows){
           g.dateIn = norm(row[iDin]);
           g.dateOut = "";
           g.diagnosis = norm(row[iDiag]);
+          g.ward = ward;
           g.row = row;
         }
       }
@@ -645,8 +651,9 @@ function renderDetails(){
     ).join("");
   } else {
     const idxs = selCols.map(c => VIEW.columns.indexOf(c));
+    const mi = findCol(VIEW.columns, ["Medecine","Medicine"]);
     tb.innerHTML = pg.slice.map(r =>
-      "<tr>" + idxs.map(i => `<td>${esc(r.row[i])}</td>`).join("") + "</tr>"
+      "<tr>" + idxs.map(i => `<td>${esc(i === mi ? (r.medicines.join(", ") || r.row[i]) : r.row[i])}</td>`).join("") + "</tr>"
     ).join("");
   }
 }
@@ -1024,12 +1031,15 @@ document.getElementById("csvDetails").addEventListener("click", () => {
     ["PT Using Antibiotics (all)", RESULT.summary.totalPatients]
   ];
   if (DETAILS_COLSEL === null){
-    downloadXLSX("antibiotic_details.xlsx", ["PT ID","Name","Date In","Date Out","Diagnosis","Status","Medicines"],
-      rows.map(r => [r.id, r.name, r.dateIn, r.dateOut, r.diagnosis, r.admitted ? "Still admitted" : "Discharged", r.medicines.join(", ")]), "Antibiotic Details", totals);
+    downloadXLSX("antibiotic_details.xlsx", ["PT ID","Name","Date In","Date Out","Diagnosis","Ward","Status","Medicines"],
+      rows.map(r => [r.id, r.name, r.dateIn, r.dateOut, r.diagnosis, r.ward || "", r.admitted ? "Still admitted" : "Discharged", r.medicines.join(", ")]), "Antibiotic Details", totals);
   } else {
     const sel = DETAILS_COLSEL.filter(c => VIEW.columns.includes(c));
     const idxs = sel.map(c => VIEW.columns.indexOf(c));
-    downloadXLSX("antibiotic_details.xlsx", sel, rows.map(r => idxs.map(i => r.row[i])), "Antibiotic Details", totals);
+    const mi = findCol(VIEW.columns, ["Medecine","Medicine"]);
+    const miPos = idxs.indexOf(mi);
+    downloadXLSX("antibiotic_details.xlsx", sel, rows.map(r => idxs.map((i, pos) =>
+      pos === miPos ? (r.medicines.join(", ") || r.row[i]) : r.row[i])), "Antibiotic Details", totals);
   }
 });
 document.getElementById("csvList").addEventListener("click", () => {
