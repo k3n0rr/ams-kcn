@@ -57,8 +57,8 @@ header.top p{margin:6px 0 0;opacity:.9;font-size:13.5px}
 .pager-info{font-size:12.5px;color:var(--muted);min-width:92px;text-align:center}
 .daterange{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .daterange label{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px}
-input[type=date]{border:1px solid var(--border);border-radius:8px;padding:6px 8px;font-size:12.5px;color:#334155;background:#fff;font-family:inherit}
-input[type=date]:focus{outline:none;border-color:var(--primary);box-shadow:0 0 0 3px rgba(13,148,136,.15)}
+input[type=date],input[type=time],input[type=datetime-local]{border:1px solid var(--border);border-radius:8px;padding:6px 8px;font-size:12.5px;color:#334155;background:#fff;font-family:inherit}
+input[type=date]:focus,input[type=time]:focus,input[type=datetime-local]:focus{outline:none;border-color:var(--primary);box-shadow:0 0 0 3px rgba(13,148,136,.15)}
 .chk{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:#334155;
   white-space:nowrap;cursor:pointer}
 .chk input{accent-color:var(--primary);width:15px;height:15px}
@@ -157,12 +157,12 @@ td.num,th.num{text-align:right;white-space:nowrap}
 
   <section class="panel" id="panelDetails">
     <div class="panel-head">
-      <div><h2>Antibiotic Details</h2><div class="sub">Name &middot; Date In &middot; Date Out &middot; Diagnosis &middot; Status &middot; Medicines &middot; <span id="detailsCount"></span></div></div>
+      <div><h2>Antibiotic Details</h2><div class="sub">PT &middot; Name &middot; Date In &middot; Date Out &middot; Diagnosis &middot; Status &middot; Medicines &middot; <span id="detailsCount"></span></div></div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <input class="search" id="searchDetails" placeholder="Search name / diagnosis / medicine…">
         <div class="daterange">
-          <label>From <input type="date" id="dateFrom"></label>
-          <label>To <input type="date" id="dateTo"></label>
+          <label title="Filters on the antibiotic's Created Date and time (time defaults to 08:00; empty = whole day)">Created From <input type="date" id="dateFrom"> <input type="time" id="timeFrom" value="08:00"></label>
+          <label title="Filters on the antibiotic's Created Date and time (time defaults to 08:00; empty = whole day)">Created To <input type="date" id="dateTo"> <input type="time" id="timeTo" value="08:00"></label>
           <button class="btn" id="dateClear">Clear</button>
         </div>
         <label class="chk"><input type="checkbox" id="includeDischarged"> Include discharged</label>
@@ -193,7 +193,7 @@ td.num,th.num{text-align:right;white-space:nowrap}
       </div>
     </div>
     <div class="tbl-scroll"><table id="tblDetails"><thead><tr>
-      <th>#</th><th>Name</th><th>Date In</th><th>Diagnosis</th><th>Medicines</th>
+      <th>#</th><th>PT</th><th>Name</th><th>Date In</th><th>Date Out</th><th>Diagnosis</th><th>Status</th><th>Medicines</th>
     </tr></thead><tbody></tbody></table></div>
   </section>
 
@@ -274,6 +274,9 @@ td.num,th.num{text-align:right;white-space:nowrap}
     Antibiotic Details lists one row per patient, with all of their antibiotics in the Medicines column
     (with custom columns ticked, the Medecine column likewise shows every antibiotic, joined with commas);
     tick “Include discharged” to see discharged patients as well as still-admitted ones.
+    The Details From/To range filters on the antibiotic’s <em>Created Date and time</em> — a patient matches when any
+    of their antibiotics was created within the range. Each side is a date plus a time box that defaults to
+    <em>08:00</em>; emptying a time box makes that side cover the whole day. Date In / Date Out are not used.
     <br><strong>Counting:</strong> each PT ID (<em>Code</em>) counts once, and repeated rows of the same medicine for that patient
     also count once (name is used only when Code is empty). “Today patients” counts unique PT IDs whose antibiotic
     <em>Provided Date</em> is today, or falls in the selected Summary Report date range
@@ -452,6 +455,7 @@ function analyze(columns, rows){
     // The day the antibiotic was given: Provided Date first, Created Date as fallback.
     let given = iProv >= 0 ? dateKey(row[iProv]) : null;
     if (!given && iCre >= 0) given = dateKey(row[iCre]);
+    const creDT = iCre >= 0 ? dtKey(row[iCre]) : null;   // Details date+time range condition uses Created Date
     if (given && (!latestDay || given > latestDay)) latestDay = given;
 
     if (!agg.has(med)) agg.set(med, { rx: 0, patients: new Set(), today: new Set(), days: new Map() });
@@ -474,12 +478,12 @@ function analyze(columns, rows){
 
     if (!pkey){
       details.push({ id: pid, name: pat, dateIn: norm(row[iDin]), dateOut: dout, diagnosis: norm(row[iDiag]), ward,
-                     admitted: dout === "", medicine: med, medicines: [med], row });
+                     admitted: dout === "", medicine: med, medicines: [med], creDTs: new Set(creDT ? [creDT] : []), row });
     } else {
       let g = detailGroups.get(pkey);
       if (!g){
         g = { id: pid, name: pat, dateIn: norm(row[iDin]), dateOut: dout, diagnosis: norm(row[iDiag]), ward,
-              admitted: false, medicines: [], medicine: "", row };
+              admitted: false, medicines: [], medicine: "", creDTs: new Set(), row };
         detailGroups.set(pkey, g);
       }
       if (dout === ""){
@@ -494,6 +498,7 @@ function analyze(columns, rows){
         }
       }
       if (!g.medicines.includes(med)) g.medicines.push(med);
+      if (creDT) g.creDTs.add(creDT);
     }
   }
 
@@ -547,19 +552,31 @@ function dateKey(s){
   return m[3] + "-" + String(m[2]).padStart(2,"0") + "-" + String(m[1]).padStart(2,"0");
 }
 
+function dtKey(s){
+  // "DD/MM/YYYY[ HH:MM[:SS]]" -> "YYYY-MM-DDTHH:MM" for lexicographic date+time comparison
+  const m = norm(s).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2}))?/);
+  if (!m) return null;
+  const p = n => String(n).padStart(2, "0");
+  return m[3] + "-" + p(m[2]) + "-" + p(m[1]) + "T" + p(m[4] || 0) + ":" + p(m[5] || 0);
+}
+
 function filteredDetails(){
   const q = norm(document.getElementById("searchDetails").value).toLowerCase();
-  const from = document.getElementById("dateFrom").value;
-  const to = document.getElementById("dateTo").value;
+  const fromDate = document.getElementById("dateFrom").value;
+  const toDate = document.getElementById("dateTo").value;
+  // Created Date AND TIME condition: time boxes default to 08:00; an emptied time = whole day that side.
+  const from = fromDate ? fromDate + "T" + (document.getElementById("timeFrom").value || "00:00") : "";
+  const to = toDate ? toDate + "T" + (document.getElementById("timeTo").value || "23:59") : "";
   const includeDischarged = document.getElementById("includeDischarged").checked;
   return RESULT.details.filter(r => {
     if (!includeDischarged && !r.admitted) return false;
     if (q && !(r.name + " " + r.diagnosis + " " + r.medicine + " " + r.dateIn).toLowerCase().includes(q)) return false;
     if (from || to){
-      const k = dateKey(r.dateIn);
-      if (!k) return false;
-      if (from && k < from) return false;
-      if (to && k > to) return false;
+      // Condition = the antibiotic's Created Date AND TIME (Date In / Date Out are not used).
+      const dts = r.creDTs || new Set();
+      let hit = false;
+      dts.forEach(k => { if (k && (!from || k >= from) && (!to || k <= to)) hit = true; });
+      if (!hit) return false;
     }
     return true;
   });
@@ -630,10 +647,10 @@ function renderDetails(){
   }
 
   thead.innerHTML = summary
-    ? "<tr><th>#</th><th>Name</th><th>Date In</th><th>Date Out</th><th>Diagnosis</th><th>Status</th><th>Medicines</th></tr>"
+    ? "<tr><th>#</th><th>PT</th><th>Name</th><th>Date In</th><th>Date Out</th><th>Diagnosis</th><th>Status</th><th>Medicines</th></tr>"
     : "<tr>" + selCols.map(c => `<th>${esc(c)}</th>`).join("") + "</tr>";
 
-  const ncols = summary ? 7 : selCols.length;
+  const ncols = summary ? 8 : selCols.length;
   if (!pg.slice.length){
     const msg = RESULT.total === 0
       ? "No data loaded. Upload a spreadsheet above."
@@ -644,7 +661,7 @@ function renderDetails(){
   const base = (pg.page - 1) * DETAILS_SIZE;
   if (summary){
     tb.innerHTML = pg.slice.map((r,i) =>
-      `<tr><td class="num">${base + i + 1}</td><td>${esc(r.name)}</td><td class="mono">${esc(r.dateIn)}</td>` +
+      `<tr><td class="num">${base + i + 1}</td><td class="mono">${esc(r.id || "")}</td><td>${esc(r.name)}</td><td class="mono">${esc(r.dateIn)}</td>` +
       `<td class="mono">${esc(r.dateOut || "—")}</td><td>${esc(r.diagnosis)}</td>` +
       `<td>${r.admitted ? '<span class="tag">Still admitted</span>' : '<span class="tag dis">Discharged</span>'}</td>` +
       `<td><div class="medtags">${r.medicines.map(m => `<span class="tag">${esc(m)}</span>`).join("")}</div></td></tr>`
@@ -897,6 +914,8 @@ function load(columns, rows){
   editingMed = null;
   document.getElementById("dateFrom").value = "";
   document.getElementById("dateTo").value = "";
+  document.getElementById("timeFrom").value = DEFAULT_FILTER_TIME;
+  document.getElementById("timeTo").value = DEFAULT_FILTER_TIME;
   document.getElementById("includeDischarged").checked = false;
   document.getElementById("summaryFrom").value = todayISO();
   document.getElementById("summaryTo").value = todayISO();
@@ -965,12 +984,18 @@ document.querySelectorAll(".tab").forEach(t =>
 document.getElementById("searchDetails").addEventListener("input", () => { DETAILS_PAGE = 1; renderDetails(); });
 document.getElementById("searchAll").addEventListener("input", () => { ALL_PAGE = 1; renderAll(); });
 
+// Details filter: date pickers + time boxes that default to 08:00 (visible in the box).
+const DEFAULT_FILTER_TIME = "08:00";
 document.getElementById("dateFrom").addEventListener("change", () => { DETAILS_PAGE = 1; renderDetails(); });
 document.getElementById("dateTo").addEventListener("change", () => { DETAILS_PAGE = 1; renderDetails(); });
+document.getElementById("timeFrom").addEventListener("change", () => { DETAILS_PAGE = 1; renderDetails(); });
+document.getElementById("timeTo").addEventListener("change", () => { DETAILS_PAGE = 1; renderDetails(); });
 document.getElementById("includeDischarged").addEventListener("change", () => { DETAILS_PAGE = 1; renderDetails(); });
 document.getElementById("dateClear").addEventListener("click", () => {
   document.getElementById("dateFrom").value = "";
   document.getElementById("dateTo").value = "";
+  document.getElementById("timeFrom").value = DEFAULT_FILTER_TIME;
+  document.getElementById("timeTo").value = DEFAULT_FILTER_TIME;
   DETAILS_PAGE = 1; renderDetails();
 });
 document.getElementById("summaryFrom").addEventListener("change", renderSummary);
