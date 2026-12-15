@@ -86,6 +86,11 @@ td.num,th.num{text-align:right;white-space:nowrap}
   padding:2px 8px;font-size:11.5px;font-weight:600;white-space:nowrap}
 .tag.dis{background:#e2e8f0;color:#475569}
 .medtags{display:flex;flex-wrap:wrap;gap:4px}
+.umnote{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:10px 16px 0;
+  color:#92400e;font-size:12.5px}
+.umnote .tag{cursor:pointer;background:#fef3c7;color:#92400e}
+.umnote .tag:hover{text-decoration:underline}
+.umnote .cnt{color:#b45309;font-size:11.5px}
 .btn.primary{background:var(--primary);border-color:var(--primary);color:#fff}
 .btn.primary:hover{background:var(--primary-dark);border-color:var(--primary-dark);color:#fff}
 .addform{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px 16px;
@@ -239,6 +244,7 @@ td.num,th.num{text-align:right;white-space:nowrap}
       <button class="btn" id="addCancel">Cancel</button>
       <span class="err" id="addErr"></span>
     </div>
+    <div class="umnote" id="unmatchedNote" style="display:none"></div>
     <div class="tbl-scroll"><table id="tblList"><thead><tr>
       <th class="num">#</th><th>Antibiotic</th><th>Class</th><th class="num">Prescriptions</th><th class="num">Patients</th><th>Actions</th>
     </tr></thead><tbody></tbody></table></div>
@@ -260,7 +266,10 @@ td.num,th.num{text-align:right;white-space:nowrap}
   </section>
 
   <div class="foot">
-    <strong>How it works:</strong> rows are matched against a fixed list of antibiotic medicines and grouped by drug class.
+    <strong>How it works:</strong> rows are matched against a fixed list of antibiotic medicines and grouped by drug class;
+    hidden characters (e.g. zero-width spaces) and irregular spacing in the file are ignored when matching.
+    Medicine names found in the data but missing from the list are shown at the top of the Antibiotic List tab
+    (they are not counted) — click one there to add it.
     “Still admitted” means the <em>Date Out</em> cell is empty. Dates and names are shown exactly as they appear in the file.
     Antibiotic Details lists one row per patient, with all of their antibiotics in the Medicines column;
     tick “Include discharged” to see discharged patients as well as still-admitted ones.
@@ -299,7 +308,19 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
 </script>
 <script>
 
-const DEFAULT_ABX = {
+// Invisible characters (zero-width spaces/joiners, bidi marks, soft hyphen, BOM…)
+// appear in hospital exports and silently break exact medicine-name matching — strip them.
+const INVISIBLE = /[\u00AD\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u206A-\u206F\uFEFF]/g;
+const norm = v => (v == null ? "" : String(v))
+  .normalize("NFKC")
+  .replace(INVISIBLE, "")
+  .replace(/\s+/g, " ")
+  .trim();
+const esc = s => String(s == null ? "" : s)
+  .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+  .replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+
+const DEFAULT_ABX_SRC = {
   "Ceftriaxone Inj. 1g(1000mg)": "Cephalosporin (3rd gen)",
   "Ceftazidime Inj. 1g(1000mg)": "Cephalosporin (3rd gen)",
   "Cefixime 200mg": "Cephalosporin (3rd gen)",
@@ -316,15 +337,15 @@ const DEFAULT_ABX = {
   "Cotrimoxazole 800+160mg": "Sulfonamide (TMP-SMX)"
 };
 
+// Registry keys are normalised with the same rules as the data, so both sides
+// always compare like-for-like (spacing, NBSP, hidden characters).
+const DEFAULT_ABX = {};
+for (const [med, cls] of Object.entries(DEFAULT_ABX_SRC)) DEFAULT_ABX[norm(med)] = cls;
+
 const ABX_KEY = "antibiotic_registry_v1";
 try { localStorage.removeItem(ABX_KEY); } catch(e){}
 let ABX = Object.assign({}, DEFAULT_ABX);
 let editingMed = null;
-
-const norm = v => (v == null ? "" : String(v)).replace(/\u00A0/g, " ").replace(/\s+/g, " ").trim();
-const esc = s => String(s == null ? "" : s)
-  .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
-  .replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 
 function findCol(columns, names){
   const low = columns.map(c => norm(c).toLowerCase());
@@ -357,6 +378,7 @@ function emptyResult(){
     list: Object.keys(ABX).map(med => ({ med, cls: ABX[med], rx: 0, patients: 0, today: 0, days: new Map() }))
       .sort((a,b) => a.med.localeCompare(b.med)),
     details: [],
+    unmatched: [],
     total: 0,
     abxRows: 0,
     summary: {
@@ -392,6 +414,7 @@ function analyze(columns, rows){
   const admittedPatients = new Set();
   const sourcePatients = new Set();
   const sourceAdmittedPatients = new Set();
+  const unmatched = new Map();  // med -> { rx, patients:Set } — in data but not in ABX
   const seenPairs = new Set();     // one count per PT ID + medicine
   const allDays = new Map();       // day -> Set(PT ID), for date-range filtering
   let latestDay = null;
@@ -408,7 +431,14 @@ function analyze(columns, rows){
 
     const med = norm(row[iMed]);
     if (!med) continue;
-    if (!Object.prototype.hasOwnProperty.call(ABX, med)) continue;
+    if (!Object.prototype.hasOwnProperty.call(ABX, med)){
+      // Not in the antibiotic list — remember it so the Antibiotic List tab can surface it.
+      let u = unmatched.get(med);
+      if (!u){ u = { rx: 0, patients: new Set() }; unmatched.set(med, u); }
+      u.rx += 1;
+      if (pkey) u.patients.add(pkey);
+      continue;
+    }
 
     const pairKey = pkey ? pkey + "\u0000" + med : null;
     const newPair = !pairKey || !seenPairs.has(pairKey);
@@ -477,6 +507,8 @@ function analyze(columns, rows){
 
   return {
     list, details: groupedDetails.concat(details),
+    unmatched: Array.from(unmatched, ([med, u]) => ({ med, rx: u.rx, patients: u.patients.size }))
+      .sort((a,b) => b.rx - a.rx || a.med.localeCompare(b.med)),
     total: rows.length,
     abxRows: list.reduce((s,e) => s + e.rx, 0),
     summary: {
@@ -702,7 +734,20 @@ function renderSummary(){
   `<td class="num mono">${s.todayPatients.toLocaleString()}</td></tr>`;
 }
 
+function renderUnmatched(){
+  const el = document.getElementById("unmatchedNote");
+  if (!el) return;
+  const u = RESULT.unmatched || [];
+  if (!u.length){ el.style.display = "none"; el.innerHTML = ""; return; }
+  el.style.display = "flex";
+  const shown = u.slice(0, 8);
+  el.innerHTML = "<span><strong>Not in the antibiotic list</strong> (in the data but not counted):</span>" +
+    shown.map(e => `<span class="tag" data-add="${esc(e.med)}" title="Click to add to the antibiotic list">${esc(e.med)}</span><span class="cnt">${e.rx.toLocaleString()} row${e.rx === 1 ? "" : "s"}</span>`).join("") +
+    (u.length > shown.length ? `<span class="cnt">+ ${u.length - shown.length} more</span>` : "");
+}
+
 function renderList(){
+  renderUnmatched();
   const pg = paginate(RESULT.list, LIST_PAGE, LIST_SIZE);
   LIST_PAGE = pg.page;
   document.getElementById("listPageInfo").textContent = `Page ${pg.page} / ${pg.totalPages}`;
@@ -957,6 +1002,13 @@ document.getElementById("addSave").addEventListener("click", addAbx);
 document.getElementById("resetAbxBtn").addEventListener("click", resetAbx);
 document.getElementById("newMed").addEventListener("keydown", e => { if (e.key === "Enter") addAbx(); });
 document.getElementById("newClass").addEventListener("keydown", e => { if (e.key === "Enter") addAbx(); });
+document.getElementById("unmatchedNote").addEventListener("click", e => {
+  const med = e.target && e.target.getAttribute ? e.target.getAttribute("data-add") : null;
+  if (!med) return;
+  openAdd();
+  document.getElementById("newMed").value = med;
+  document.getElementById("newClass").focus();
+});
 
 document.getElementById("detailsPrev").addEventListener("click", () => { DETAILS_PAGE -= 1; renderDetails(); });
 document.getElementById("detailsNext").addEventListener("click", () => { DETAILS_PAGE += 1; renderDetails(); });
